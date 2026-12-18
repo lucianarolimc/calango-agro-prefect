@@ -1,0 +1,68 @@
+# =====================================================================
+# Atividade 03 - Prefect (Calango Agro)
+# SERVIDOR: Prefect server + Postgres do Prefect + Postgres de auditoria
+# Uso: docker compose -f docker-compose.server.yaml up -d
+# =====================================================================
+name: calango-server
+
+services:
+  postgres: # banco de METADADOS do Prefect (flows, runs, logs, blocks, automations)
+    image: postgres:16
+    environment:
+      POSTGRES_USER: prefect
+      POSTGRES_PASSWORD: prefect
+      POSTGRES_DB: prefect
+    volumes:
+      - prefect-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "prefect"]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+    restart: always
+
+  prefect-server: # API + UI (porta 4200) + scheduler + motor de Automations
+    image: prefecthq/prefect:3.7.6-python3.12
+    command: prefect server start --host 0.0.0.0 --port 4200
+    environment:
+      PREFECT_API_DATABASE_CONNECTION_URL: postgresql+asyncpg://prefect:prefect@postgres:5432/prefect
+      PREFECT_UI_API_URL: http://localhost:4200/api   # endereço que o SEU navegador usa
+      PREFECT_SERVER_ANALYTICS_ENABLED: "false"
+    ports:
+      - "4200:4200"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:4200/api/health')"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: always
+
+  postgres-agro: # banco de AUDITORIA da Calango Agro (coleta + decisões por dia)
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${AGRO_DB_USER:-calango}
+      POSTGRES_PASSWORD: ${AGRO_DB_PASSWORD:?defina AGRO_DB_PASSWORD no .env}
+      POSTGRES_DB: calango_agro
+    ports:
+      - "5433:5432"   # para consultar de fora (DBeaver, psql)
+    volumes:
+      - agro-db:/var/lib/postgresql/data
+      - ./init-agro:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d calango_agro"]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+    restart: always
+
+networks:
+  default:
+    name: calango-net   # rede com nome fixo: o compose dos workers entra nela
+
+volumes:
+  prefect-db:
+  agro-db:

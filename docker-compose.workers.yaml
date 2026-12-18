@@ -1,0 +1,35 @@
+# =====================================================================
+# Atividade 03 - Prefect (Calango Agro)
+# WORKERS: imagem própria com o código dos flows, ligados ao work pool calango-agro
+# Uso: docker compose -f docker-compose.workers.yaml up -d --build --scale worker=2
+#      docker compose -f docker-compose.workers.yaml run --rm deploy
+# =====================================================================
+name: calango-workers
+
+x-worker-env: &worker-env
+  PREFECT_API_URL: ${PREFECT_API_URL:-http://prefect-server:4200/api}
+  AGRO_DB_URL: ${AGRO_DB_URL:?defina AGRO_DB_URL no .env}
+
+services:
+  worker: # sem hostname fixo: pode ser replicado com --scale
+    build: .
+    image: calango-agro-worker:latest
+    command:
+      - sh
+      - -c
+      - prefect worker start --pool calango-agro --type process --name "worker-$${HOSTNAME}"
+    environment: *worker-env
+    stop_grace_period: 5m   # tempo para terminar a flow run em andamento
+    restart: always
+
+  deploy: # ferramenta: roda o deploy.py (ou o criar_secret.py) e sai
+    build: .
+    image: calango-agro-worker:latest
+    profiles: ["ferramentas"]
+    command: python deploy.py
+    environment: *worker-env
+
+networks:
+  default:
+    name: calango-net
+    external: true   # criada pelo docker-compose.server.yaml

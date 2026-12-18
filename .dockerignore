@@ -1,0 +1,5 @@
+.env
+.git
+evidencias/
+**/__pycache__
+*.zip
