@@ -9,7 +9,7 @@ manual ou nada a fazer. Tudo fica gravado por data num banco de auditoria.
 ## Estrutura
 
 ```
-atividade03/
+calango-agro-monitoramento-climatico/
 ├── docker-compose.server.yaml   # Prefect server + Postgres do Prefect + Postgres de auditoria
 ├── docker-compose.workers.yaml  # workers (imagem própria) + serviço "deploy"
 ├── Dockerfile                   # imagem dos workers: Prefect 3.7.6 + flows + carteira
@@ -26,7 +26,8 @@ atividade03/
 │   ├── criar_secret.py          # cria o Secret Block sem a chave passar por arquivo
 │   └── auditoria.sh             # mostra o resultado gravado de um dia
 ├── tests/test_regras.py         # testes da regra de indenização/alerta
-└── evidencias/                  # prints e evidencias.pdf
+├── imgs/arquitetura.png         # diagrama da arquitetura
+└── evidencias/evidencias.pdf    # evidências da execução
 ```
 
 ## Como subir e executar
@@ -55,50 +56,150 @@ dcw run --rm deploy
 dcw run --rm deploy prefect deployment run coleta-climatica/diaria
 
 # 6) auditoria de um dia
-./scripts/auditoria.sh 2026-12-11
+./scripts/auditoria.sh 2026-12-18
 ```
 
 Testes da regra de negócio: `dcw run --rm deploy python -m pytest -q`.
 
-## Arquitetura
+## Descrição do problema
 
-```
-                 ┌──────────────── docker-compose.server.yaml ────────────────┐
-  navegador ───► │ prefect-server :4200  ──►  postgres (metadados do Prefect) │
-                 │   API + UI + scheduler + Automations                        │
-                 │ postgres-agro :5433  (auditoria: coleta e decisões por dia) │
-                 └───────────▲───────────────────────────────▲─────────────────┘
-                             │ pede trabalho ao work pool    │ grava / lê
-                 ┌───────────┴──── docker-compose.workers.yaml ───────────────┐
-                 │ worker 1 … N  (imagem com flows + carteira.csv)            │
-                 │   coleta-climatica:  .map() por município ─► Open-Meteo     │
-                 │                                           ─► OpenWeatherMap │
-                 │   indenizacao:       lê a coleta e grava as decisões        │
-                 └────────────────────────────────────────────────────────────┘
+O piloto da Calango Agro era um script Python agendado no notebook de um
+analista. Essa abordagem apresentava os problemas listados a seguir:
 
- 06:00 SP ─► coleta-climatica ──Completed──► Automation ──► indenizacao(coleta_run_id)
-                       └──Failed (>20% de falhas)──► nada é disparado
-```
+- A consulta era realizada um município por vez, o que fazia a coleta
+  **não terminar a tempo**, principalmente com a meta de chegar a 400
+  municípios.
+- Um erro em qualquer município interrompia a execução inteira, ou seja,
+  **um erro parava tudo**.
+- O script só rodava com o notebook ligado, o que causava **dados perdidos**
+  nos dias em que ele ficava desligado.
+- Os dados vinham de uma única fonte, então uma estação com defeito podia
+  levar a um **pagamento indevido**.
+- Os dados usados em cada dia não eram guardados, o que deixava a empresa
+  **sem prova** em caso de contestação.
+- A API key ficava escrita no código, ou seja, a **chave ficava exposta**.
 
-* **Prefect server** guarda deployments, agendamentos, runs, logs, Secret Block e Automations.
-* **Work pool `calango-agro`** (tipo process): os workers da imagem própria buscam runs nele. Qualquer
-  worker pode executar qualquer flow, em qualquer máquina que alcance o server.
-* **postgres-agro** é o armazenamento compartilhado: a coleta grava, a indenização lê, mesmo rodando em
-  containers diferentes. Entre os dois flows trafega apenas o ID da run de coleta.
+## Arquitetura da Solução Proposta
 
-## Problema → decisão
+![Arquitetura da solução](imgs/arquitetura.png)
+
+A arquitetura da solução é dividida em dois arquivos Docker Compose. O
+`docker-compose.server.yaml` sobe três containers: o **Prefect server** (API,
+interface web na porta 4200, agendamento, Automation e Secret Block) e dois
+bancos PostgreSQL. O banco `postgres` guarda os metadados do Prefect (runs,
+logs, blocks), e o banco `postgres-agro` guarda os dados de negócio para
+auditoria (coleta e decisões por data). O `docker-compose.workers.yaml` sobe os
+**workers**, que usam uma imagem própria com o código dos flows e o
+`carteira.csv`. Eles ficam ligados ao work pool `calango-agro` e são os únicos
+que acessam as duas APIs externas, **Open-Meteo** e **OpenWeatherMap**.
+
+As etapas abaixo descrevem o funcionamento da solução e qual dos problemas
+descritos acima cada uma resolve.
+
+**1. Agendamento no Prefect server**
+
+Todo dia às 06:00 (America/Sao_Paulo), o Prefect server cria uma run do
+pipeline `coleta-climatica` e a coloca no work pool `calango-agro`.
+
+*Problema resolvido: dados perdidos.* O agendamento fica no server, não num
+notebook. Se nenhum worker estiver disponível na hora, a run espera na fila e
+é executada assim que um worker voltar.
+
+**2. Execução pelos workers**
+
+Os workers consultam o work pool e executam as runs pendentes. O código dos
+flows e o `carteira.csv` estão dentro da imagem Docker dos workers.
+
+*Problema resolvido: dados perdidos.* A execução não depende de uma máquina
+específica: qualquer worker pode executar qualquer run, e os workers podem
+estar em máquinas diferentes. Se um cair, outro assume.
+
+**3. Coleta em paralelo**
+
+O flow lê o `carteira.csv` e extrai os 20 municípios únicos (uma consulta por
+município, não por apólice). Com `.map()`, cria uma task por município em cada
+fonte, 40 no total, com até 16 executando ao mesmo tempo:
+
+- **Open-Meteo:** chuva dos 30 dias anteriores, previsão de 7 dias e
+  temperatura atual;
+- **OpenWeatherMap:** temperatura atual, para conferência.
+
+*Problema resolvido: não termina a tempo.* Consultas em paralelo em vez de uma
+por vez. A coleta dos 20 municípios levou 4 segundos, e para chegar a 400
+municípios basta aumentar o número de tasks simultâneas.
+
+**4. Tolerância a falhas**
+
+Cada task tem até 3 retries para erros temporários (timeout, HTTP 5xx). Se um
+município ainda assim falhar, ele é marcado como **falha** e os outros seguem.
+
+*Problema resolvido: um erro para tudo.* A falha fica isolada no município. Só
+quando mais de 20% falham, o que indica um problema geral (API fora do ar,
+chave inválida), a coleta inteira termina em **Failed**.
+
+**5. Conferência entre duas fontes**
+
+Para cada município, as temperaturas das duas fontes são comparadas. Diferença
+maior que 3 °C marca o município como **suspeito**.
+
+*Problema resolvido: pagamento indevido.* Uma estação com defeito (por exemplo,
+registrando 0 mm de chuva) tende a discordar da outra fonte. Município suspeito
+não gera indenização automática: vai para conferência manual.
+
+**6. Gravação para auditoria**
+
+O resultado de cada município, incluindo a resposta original das duas APIs, é
+gravado por data no banco `postgres-agro`, junto com o ID da run do Prefect.
+
+*Problema resolvido: sem prova.* Para qualquer dia, dá para mostrar exatamente
+quais dados as APIs devolveram e como cada decisão foi tomada. Como o banco
+fica fora dos workers, qualquer worker lê o que outro gravou.
+
+**7. Disparo da indenização pela Automation**
+
+Se a coleta termina em **Completed**, o Prefect emite o evento
+`prefect.flow-run.Completed`. A Automation recebe esse evento e cria uma run
+do pipeline `indenizacao`, passando só o `coleta_run_id`. Se a coleta termina
+em **Failed**, nada é disparado.
+
+*Problema resolvido: pagamento indevido.* A indenização só roda sobre uma coleta
+válida. Os dois pipelines não se chamam diretamente: os dados ficam no banco e
+só o ID da coleta passa de um para o outro.
+
+**8. Decisão sobre cada apólice**
+
+Um worker executa a indenização, lê a coleta no `postgres-agro` e decide cada
+uma das 40 apólices, nesta ordem:
+
+- **conferência manual:** município suspeito ou com falha;
+- **indenização:** chuva de 30 dias abaixo do limite da apólice
+  (valor = valor segurado × fator);
+- **alerta:** chuva entre o limite e 1,2 × o limite, com previsão menor que
+  5 mm em 7 dias;
+- **sem evento:** nenhum dos casos anteriores.
+
+As decisões são gravadas no `postgres-agro` e listadas no log da run, cada uma
+com o motivo. Isso substitui o cálculo manual que o analista fazia na planilha.
+
+**Segurança da API key**
+
+A chave do OpenWeatherMap fica num Secret Block do Prefect e só é lida dentro
+da task que chama a API. Ela não aparece no código, no repositório nem nos
+logs: os erros HTTP são tratados sem mostrar a URL, que contém a chave.
+
+*Problema resolvido: chave exposta.*
+
+## Decisões tomadas para cada problema
 
 | Problema | Decisão | Por quê |
 |---|---|---|
-| Não termina a tempo (consultas em série; meta de 400 municípios) | Uma task por município com `.map()`, rodando em paralelo no `ThreadPoolTaskRunner(max_workers=16)`; as duas fontes são consultadas ao mesmo tempo | As capturas passam o tempo esperando rede: rodar 16 de cada vez reduz o tempo total em ~16×, e o número é configurável |
-| Um erro para tudo | Cada município é uma task isolada, com 3 retries para erros temporários. O flow avalia o estado de cada future: município que falhou vira "falha" e segue. Só se mais de 20% falharem a coleta termina em Failed | Falha pontual não derruba o dia; falha geral (API fora, chave inválida) aparece como erro e não gera pagamento |
-| Dados perdidos (notebook desligado) | Agendamento no Prefect server (cron 06:00, America/Sao_Paulo); workers em containers com `restart: always`, podendo rodar em várias máquinas | O agendamento não depende de uma máquina específica, e qualquer worker do pool executa |
-| Pagamento indevido (estação com 0 mm) | Duas fontes independentes; diferença de temperatura > 3 °C marca o município como suspeito; suspeitos e falhas vão para conferência manual, sem indenização | Um sensor com defeito não gera pagamento automático |
-| Sem prova | Banco de auditoria com a resposta original das duas APIs, os valores calculados, os parâmetros da apólice e a decisão, tudo por data e ligado ao ID da run do Prefect | É possível mostrar exatamente quais dados foram usados em qualquer dia |
-| Chave exposta | Secret Block no Prefect (criado com `getpass`, nunca em arquivo); `.env` no `.gitignore` e no `.dockerignore`; erros HTTP tratados sem `raise_for_status()` e com `from None`, para a URL com a chave nunca aparecer em log | A chave só existe no server e na memória da task |
+| **Não termina a tempo** | Uma task por município com `.map()`, até 16 em paralelo (`ThreadPoolTaskRunner`) | As consultas passam o tempo esperando a rede; em paralelo, o tempo total cai na mesma proporção |
+| **Um erro para tudo** | 3 retries por task; município com falha é marcado e os demais seguem; coleta falha só acima de 20% | Falha pontual não derruba o dia; falha geral não gera indenização |
+| **Dados perdidos** | Agendamento no Prefect server; workers em containers com `restart: always` | A execução não depende de uma máquina ligada |
+| **Pagamento indevido** | Duas fontes; diferença > 3 °C = suspeito, que vai para conferência manual; indenização só após coleta `Completed` | Estação com defeito não gera pagamento automático |
+| **Sem prova** | Banco `postgres-agro` com a resposta original das APIs e cada decisão, por data | Qualquer dia pode ser auditado |
+| **Chave exposta** | Secret Block; `.env` fora do Git e da imagem; erros HTTP sem a URL | A chave não aparece no código, no repositório nem nos logs |
 
 ## Evidências
 
-Os prints estão em `evidencias/evidencias.pdf`.
-
-> ⚠️ Nunca coloque a API key em arquivo do repositório.
+As evidências da execução estão em [`evidencias/evidencias.pdf`](evidencias/evidencias.pdf).
