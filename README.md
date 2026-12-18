@@ -15,6 +15,7 @@ calango-agro-monitoramento-climatico/
 ├── Dockerfile                   # imagem dos workers: Prefect 3.7.6 + flows + carteira
 ├── requirements.txt
 ├── .env.example                 # modelo do .env (o .env não vai para o Git)
+├── calango.sh                   # atalhos: iniciar, coletar, auditoria, parar, limpar
 ├── deploy.py                    # work pool, 2 deployments, agendamento e Automation
 ├── dados/carteira.csv           # 40 apólices em 20 municípios
 ├── flows/
@@ -32,34 +33,96 @@ calango-agro-monitoramento-climatico/
 
 ## Como subir e executar
 
-Pré-requisitos: Docker com Compose v2 (no Windows, use o terminal do Ubuntu no WSL2) e uma API key do
-OpenWeatherMap (chaves novas podem levar até 2 horas para ativar).
+### Pré-requisitos
+
+- Git e Docker com Docker Compose v2. No Windows, use o terminal do Ubuntu no WSL2.
+- Uma API key do OpenWeatherMap (veja o passo 3).
+
+### 1. Baixar o repositório
 
 ```bash
-cp .env.example .env            # e troque a senha do banco de auditoria nas DUAS linhas
+git clone https://github.com/SEU-USUARIO/calango-agro-monitoramento-climatico.git
+cd calango-agro-monitoramento-climatico
+```
+
+### 2. Criar o `.env`
+
+```bash
+cp .env.example .env
+```
+
+Abra o `.env` e troque `troque-esta-senha` pela senha que quiser para o banco
+de auditoria, nas **duas** linhas (`AGRO_DB_PASSWORD` e `AGRO_DB_URL`). Use só
+letras e números.
+
+### 3. Obter a API key do OpenWeatherMap
+
+1. Crie uma conta grátis em [openweathermap.org](https://home.openweathermap.org/users/sign_up)
+   e confirme o cadastro pelo e-mail.
+2. Entre na conta e abra **My API keys**. Copie a chave "Default" (32 caracteres).
+3. Chaves novas podem levar **até 2 horas** para ativar.
+
+A chave **não vai em nenhum arquivo** do projeto, nem no `.env`. Ela é pedida
+no terminal pelo `./calango.sh iniciar` e guardada no Secret Block
+`openweather-api-key` do Prefect. Para trocá-la depois, use
+`./calango.sh secret`.
+
+### 4. Subir e configurar tudo
+
+```bash
+./calango.sh iniciar
+```
+
+Esse comando sobe o servidor e espera ele ficar pronto, sobe 2 workers, roda os
+testes da regra de negócio, pede a API key do OpenWeatherMap (cole quando for
+pedida; ela não aparece na tela) e cria os deployments, o agendamento e a
+Automation. A interface do Prefect fica em http://localhost:4200.
+
+### 5. Rodar a coleta
+
+```bash
+./calango.sh coletar
+```
+
+A coleta também roda sozinha todo dia às 06:00 (America/Sao_Paulo). Quando ela
+termina com sucesso, a indenização é disparada automaticamente. Acompanhe as
+duas em **Runs**, na interface do Prefect.
+
+### 6. Consultar o resultado gravado
+
+```bash
+./calango.sh auditoria                 # hoje
+./calango.sh auditoria 2026-12-18      # um dia específico
+```
+
+### Outros comandos
+
+| Comando | O que faz |
+|---|---|
+| `./calango.sh status` | Mostra os containers do servidor e dos workers |
+| `./calango.sh secret` | Troca a API key no Secret Block |
+| `./calango.sh testes` | Roda só os testes |
+| `./calango.sh parar` | Para tudo e mantém os dados |
+| `./calango.sh limpar` | Para tudo e apaga os bancos e a imagem dos workers (pede confirmação) |
+
+<details>
+<summary>Comandos equivalentes sem o script</summary>
+
+```bash
 alias dcs='docker compose -f docker-compose.server.yaml'
 alias dcw='docker compose -f docker-compose.workers.yaml'
 
-# 1) servidor
-dcs up -d && dcs ps                                  # UI em http://localhost:4200
-
-# 2) workers (2 réplicas no work pool calango-agro)
-dcw up -d --build --scale worker=2
-
-# 3) Secret Block com a API key (digitada, não fica em arquivo)
-dcw run --rm deploy python scripts/criar_secret.py
-
-# 4) deployments + agendamento + Automation
-dcw run --rm deploy
-
-# 5) rodar a coleta agora (a indenização é disparada sozinha)
-dcw run --rm deploy prefect deployment run coleta-climatica/diaria
-
-# 6) auditoria de um dia
-./scripts/auditoria.sh 2026-12-18
+dcs up -d --wait                                     # servidor
+dcw up -d --build --scale worker=2                   # 2 workers
+dcw run --rm deploy python -m pytest -q              # testes
+dcw run --rm deploy python scripts/criar_secret.py   # API key no Secret Block
+dcw run --rm deploy                                  # deployments + agendamento + Automation
+dcw run --rm deploy prefect deployment run coleta-climatica/diaria   # coleta agora
+./scripts/auditoria.sh 2026-12-18                    # resultado de um dia
+dcw down && dcs down                                 # parar (dcs down -v apaga os bancos)
 ```
 
-Testes da regra de negócio: `dcw run --rm deploy python -m pytest -q`.
+</details>
 
 ## Descrição do problema
 
