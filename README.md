@@ -101,16 +101,14 @@ descritos acima cada uma resolve.
 Todo dia às 06:00 (America/Sao_Paulo), o Prefect server cria uma run do
 pipeline `coleta-climatica` e a coloca no work pool `calango-agro`.
 
-> [!TIP]
-> **Problema resolvido: dados perdidos.** O agendamento fica no server, não num notebook. Se nenhum worker estiver disponível na hora, a run espera na fila e é executada assim que um worker voltar.
+<kbd>Problema resolvido</kbd> **Dados perdidos.** O agendamento fica no server, não num notebook. Se nenhum worker estiver disponível na hora, a run espera na fila e é executada assim que um worker voltar.
 
 **2. Execução pelos workers**
 
 Os workers consultam o work pool e executam as runs pendentes. O código dos
 flows e o `carteira.csv` estão dentro da imagem Docker dos workers.
 
-> [!TIP]
-> **Problema resolvido: dados perdidos.** A execução não depende de uma máquina específica: qualquer worker pode executar qualquer run, e os workers podem estar em máquinas diferentes. Se um cair, outro assume.
+<kbd>Problema resolvido</kbd> **Dados perdidos.** A execução não depende de uma máquina específica: qualquer worker pode executar qualquer run, e os workers podem estar em máquinas diferentes. Se um cair, outro assume.
 
 **3. Coleta em paralelo**
 
@@ -122,32 +120,28 @@ fonte, 40 no total, com até 16 executando ao mesmo tempo:
   temperatura atual;
 - **OpenWeatherMap:** temperatura atual, para conferência.
 
-> [!TIP]
-> **Problema resolvido: não termina a tempo.** Consultas em paralelo em vez de uma por vez. A coleta dos 20 municípios levou 4 segundos, e para chegar a 400 municípios basta aumentar o número de tasks simultâneas.
+<kbd>Problema resolvido</kbd> **Não termina a tempo.** Consultas em paralelo em vez de uma por vez. A coleta dos 20 municípios levou 4 segundos, e para chegar a 400 municípios basta aumentar o número de tasks simultâneas.
 
 **4. Tolerância a falhas**
 
 Cada task tem até 3 retries para erros temporários (timeout, HTTP 5xx). Se um
 município ainda assim falhar, ele é marcado como **falha** e os outros seguem.
 
-> [!TIP]
-> **Problema resolvido: um erro para tudo.** A falha fica isolada no município. Só quando mais de 20% falham, o que indica um problema geral (API fora do ar, chave inválida), a coleta inteira termina em **Failed**.
+<kbd>Problema resolvido</kbd> **Um erro para tudo.** A falha fica isolada no município. Só quando mais de 20% falham, o que indica um problema geral (API fora do ar, chave inválida), a coleta inteira termina em **Failed**.
 
 **5. Conferência entre duas fontes**
 
 Para cada município, as temperaturas das duas fontes são comparadas. Diferença
 maior que 3 °C marca o município como **suspeito**.
 
-> [!TIP]
-> **Problema resolvido: pagamento indevido.** Uma estação com defeito (por exemplo, registrando 0 mm de chuva) tende a discordar da outra fonte. Município suspeito não gera indenização automática: vai para conferência manual.
+<kbd>Problema resolvido</kbd> **Pagamento indevido.** Uma estação com defeito (por exemplo, registrando 0 mm de chuva) tende a discordar da outra fonte. Município suspeito não gera indenização automática: vai para conferência manual.
 
 **6. Gravação para auditoria**
 
 O resultado de cada município, incluindo a resposta original das duas APIs, é
 gravado por data no banco `postgres-agro`, junto com o ID da run do Prefect.
 
-> [!TIP]
-> **Problema resolvido: sem prova.** Para qualquer dia, dá para mostrar exatamente quais dados as APIs devolveram e como cada decisão foi tomada. Como o banco fica fora dos workers, qualquer worker lê o que outro gravou.
+<kbd>Problema resolvido</kbd> **Sem prova.** Para qualquer dia, dá para mostrar exatamente quais dados as APIs devolveram e como cada decisão foi tomada. Como o banco fica fora dos workers, qualquer worker lê o que outro gravou.
 
 **7. Disparo da indenização pela Automation**
 
@@ -156,8 +150,7 @@ Se a coleta termina em **Completed**, o Prefect emite o evento
 do pipeline `indenizacao`, passando só o `coleta_run_id`. Se a coleta termina
 em **Failed**, nada é disparado.
 
-> [!TIP]
-> **Problema resolvido: pagamento indevido.** A indenização só roda sobre uma coleta válida. Os dois pipelines não se chamam diretamente: os dados ficam no banco e só o ID da coleta passa de um para o outro.
+<kbd>Problema resolvido</kbd> **Pagamento indevido.** A indenização só roda sobre uma coleta válida. Os dois pipelines não se chamam diretamente: os dados ficam no banco e só o ID da coleta passa de um para o outro.
 
 **8. Decisão sobre cada apólice**
 
@@ -180,8 +173,7 @@ A chave do OpenWeatherMap fica num Secret Block do Prefect e só é lida dentro
 da task que chama a API. Ela não aparece no código, no repositório nem nos
 logs: os erros HTTP são tratados sem mostrar a URL, que contém a chave.
 
-> [!TIP]
-> **Problema resolvido: chave exposta.**
+<kbd>Problema resolvido</kbd> **Chave exposta.**
 
 ## Decisões tomadas para cada problema
 
