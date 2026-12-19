@@ -40,9 +40,18 @@ calango-agro-monitoramento-climatico/
 
 ### 1. Baixar o repositório
 
+Por HTTPS:
+
 ```bash
-git clone https://github.com/SEU-USUARIO/calango-agro-monitoramento-climatico.git
-cd calango-agro-monitoramento-climatico
+git clone https://github.com/lucianarolimc/calango-agro-prefect.git
+cd calango-agro-prefect
+```
+
+Ou por SSH, se você tiver uma chave SSH cadastrada no GitHub:
+
+```bash
+git clone git@github.com:lucianarolimc/calango-agro-prefect.git
+cd calango-agro-prefect
 ```
 
 ### 2. Criar o `.env`
